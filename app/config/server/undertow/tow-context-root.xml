@@ -41,6 +41,7 @@
                     <value>/</value>
                 </property>
                 <property name="loadOnStartup" valueType="int">1</property>
+                <property name="asyncSupported" valueType="boolean">false</property>
             </bean>
         </property>
     </bean>
