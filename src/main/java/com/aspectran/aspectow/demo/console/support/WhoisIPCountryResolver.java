@@ -67,6 +67,8 @@ public class WhoisIPCountryResolver implements IPCountryResolver, DisposableBean
 
     private static final int DEFAULT_MAX_CACHE_SIZE = 2048;
 
+    private static final int MAX_RESPONSE_LENGTH = 64 * 1024;
+
     private static final List<String> iso2CountryCodes;
 
     private String apiUrl;
@@ -194,7 +196,7 @@ public class WhoisIPCountryResolver implements IPCountryResolver, DisposableBean
                 }
                 HttpEntity entity = response.getEntity();
                 if (entity != null) {
-                    String result = EntityUtils.toString(entity);
+                    String result = EntityUtils.toString(entity, StandardCharsets.UTF_8, MAX_RESPONSE_LENGTH);
                     if (result != null) {
                         result = result.strip();
                         if (result.startsWith("\uFEFF")) {
