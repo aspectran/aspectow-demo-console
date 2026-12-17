@@ -26,11 +26,8 @@ import com.aspectran.utils.apon.Parameters;
 import com.aspectran.utils.cache.Cache;
 import com.aspectran.utils.cache.ConcurrentLruCache;
 import com.aspectran.utils.net.IpAddressUtils;
-import org.apache.hc.client5.http.config.ConnectionConfig;
-import org.apache.hc.client5.http.config.RequestConfig;
+import com.aspectran.web.support.rest.request.RestHttpClientBuilder;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
-import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
-import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.HttpHeaders;
@@ -251,31 +248,19 @@ public class WhoisIPCountryResolver implements IPCountryResolver, DisposableBean
         }
     }
 
+    @NonNull
     private static CloseableHttpClient createHttpClient() {
-        ConnectionConfig connectionConfig = ConnectionConfig.custom()
-                .setConnectTimeout(Timeout.ofMilliseconds(TIMEOUT))
-                .setSocketTimeout(Timeout.ofMilliseconds(TIMEOUT))
-                .setTimeToLive(TimeValue.ofMinutes(5))
-                .build();
-
-        RequestConfig requestConfig = RequestConfig.custom()
-                .setConnectionRequestTimeout(Timeout.ofMilliseconds(TIMEOUT))
-                .setResponseTimeout(Timeout.ofMilliseconds(TIMEOUT))
-                .build();
-
-        PoolingHttpClientConnectionManager connectionManager = new PoolingHttpClientConnectionManager();
-        connectionManager.setDefaultMaxPerRoute(5);
-        connectionManager.setMaxTotal(5);
-        connectionManager.setDefaultConnectionConfig(connectionConfig);
-
-        return HttpClientBuilder.create()
-                .setConnectionManager(connectionManager)
-                .setDefaultRequestConfig(requestConfig)
-                .evictExpiredConnections()
-                .evictIdleConnections(TimeValue.ofSeconds(30))
-                .disableCookieManagement()
-                .disableAuthCaching()
-                .setUserAgent("Mozilla/5.0 (compatible; Aspectran-AppMon/" + AboutMe.VERSION + ")")
+        return RestHttpClientBuilder.create()
+                .connectTimeout(Timeout.ofMilliseconds(TIMEOUT))
+                .socketTimeout(Timeout.ofMilliseconds(TIMEOUT))
+                .connectionRequestTimeout(Timeout.ofMilliseconds(TIMEOUT))
+                .responseTimeout(Timeout.ofMilliseconds(TIMEOUT))
+                .idleTimeout(Timeout.ofSeconds(30))
+                .connectionKeepAlive(TimeValue.ofSeconds(30))
+                .timeToLive(TimeValue.ofMinutes(5))
+                .maxTotal(5)
+                .defaultMaxPerRoute(5)
+                .userAgent("Mozilla/5.0 (compatible; Aspectran-AppMon/" + AboutMe.VERSION + ")")
                 .build();
     }
 
