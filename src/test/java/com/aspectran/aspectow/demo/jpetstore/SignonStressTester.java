@@ -24,6 +24,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -33,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.stream.Collectors;
 
 /**
  * HTTP stress tester for simulating concurrent JPetStore browsing and sign-on bursts,
@@ -46,6 +49,8 @@ public class SignonStressTester {
     private static final int DEFAULT_TOTAL_CYCLES = 100;
     private static final int DEFAULT_CONCURRENCY = 40;
     private static final int DEFAULT_MONITOR_SECONDS = 15;
+    private static final int RACE_REQUESTS_PER_SESSION = 4;
+    private static final int MAX_DEFAULT_RACE_SESSIONS = 20;
     private static final String DEFAULT_USERNAME = "j2ee";
     private static final String DEFAULT_PASSWORD = "j2ee";
     private static final String SIMULATED_CLIENT_IP = "106.221.192.86";
@@ -57,12 +62,16 @@ public class SignonStressTester {
         int monitorSeconds = (args.length > 3 ? Integer.parseInt(args[3]) : DEFAULT_MONITOR_SECONDS);
         String username = (args.length > 4 ? args[4] : DEFAULT_USERNAME);
         String password = (args.length > 5 ? args[5] : DEFAULT_PASSWORD);
+        int raceSessions = (args.length > 6
+                ? Integer.parseInt(args[6])
+                : Math.max(1, Math.min(MAX_DEFAULT_RACE_SESSIONS, concurrency / RACE_REQUESTS_PER_SESSION)));
 
         System.out.println("=== Aspectow Demo JPetStore Signon Stress Test ===");
         System.out.printf("Target Base URL : %s%n", baseUrl);
         System.out.printf("Total Cycles    : %d (%d total requests: GET /, GET /account/signonForm, POST /account/signon)%n",
                 totalCycles, totalCycles * 3);
-        System.out.printf("Concurrency     : %d%n", concurrency);
+        System.out.printf("Concurrency     : %d (Same-Session Race: %d sessions x %d concurrent requests)%n",
+                concurrency, raceSessions, RACE_REQUESTS_PER_SESSION);
         System.out.printf("Monitor Window  : %ds%n", monitorSeconds);
         System.out.printf("Credentials     : %s%n%n", username);
 
@@ -75,7 +84,7 @@ public class SignonStressTester {
                 + "&password=" + URLEncoder.encode(password, StandardCharsets.UTF_8);
 
         List<String> authenticatedCookies = runBurstPhase(client, baseUrl, signonBody, totalCycles, concurrency);
-        runSameSessionRacePhase(client, baseUrl, signonBody, Math.min(20, concurrency));
+        runSameSessionRacePhase(client, baseUrl, signonBody, raceSessions);
         runProbePhase(client, baseUrl, authenticatedCookies, monitorSeconds);
 
         System.out.println("\n=== Stress Test Completed ===");
@@ -98,40 +107,19 @@ public class SignonStressTester {
 
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             for (int i = 0; i < totalCycles; i++) {
-                executor.submit(() -> executeWithSemaphore(semaphore, latch, () -> {
-                    long t0 = System.currentTimeMillis();
-                    try {
-                        HttpResponse<Void> res = sendGet(client, baseUrl, baseUrl + "/", null);
-                        recordResult(homeStats, res.statusCode() >= 200 && res.statusCode() < 400, t0);
-                    } catch (Exception e) {
-                        recordResult(homeStats, false, t0);
-                    }
-                }));
+                executor.submit(() -> executeWithSemaphore(semaphore, latch, () ->
+                        executeGet(client, baseUrl, baseUrl + "/", null, homeStats)));
+
+                executor.submit(() -> executeWithSemaphore(semaphore, latch, () ->
+                        executeGet(client, baseUrl, baseUrl + "/account/signonForm", null, formStats)));
 
                 executor.submit(() -> executeWithSemaphore(semaphore, latch, () -> {
-                    long t0 = System.currentTimeMillis();
-                    try {
-                        HttpResponse<Void> res = sendGet(client, baseUrl, baseUrl + "/account/signonForm", null);
-                        recordResult(formStats, res.statusCode() >= 200 && res.statusCode() < 400, t0);
-                    } catch (Exception e) {
-                        recordResult(formStats, false, t0);
-                    }
-                }));
-
-                executor.submit(() -> executeWithSemaphore(semaphore, latch, () -> {
-                    long t0 = System.currentTimeMillis();
-                    try {
-                        HttpResponse<Void> res = sendSignon(client, baseUrl, signonBody, null);
-                        boolean ok = isSignonSuccess(res);
-                        recordResult(signonStats, ok, t0);
-                        if (ok) {
-                            String cookie = extractSessionCookie(res);
-                            if (cookie != null) {
-                                authenticatedCookies.add(cookie);
-                            }
+                    HttpResponse<Void> res = executeSignon(client, baseUrl, signonBody, null, signonStats);
+                    if (res != null && isSignonSuccess(res)) {
+                        String cookie = extractSessionCookie(res);
+                        if (cookie != null) {
+                            authenticatedCookies.add(cookie);
                         }
-                    } catch (Exception e) {
-                        recordResult(signonStats, false, t0);
                     }
                 }));
             }
@@ -152,8 +140,8 @@ public class SignonStressTester {
     private static void runSameSessionRacePhase(
             HttpClient client, String baseUrl, String signonBody, int sessionCount)
             throws InterruptedException {
-        System.out.printf("[Phase 2] Running same-session concurrent signon race (%d sessions x 4 concurrent requests)...%n",
-                sessionCount);
+        System.out.printf("[Phase 2] Running same-session concurrent signon race (%d sessions x %d concurrent requests)...%n",
+                sessionCount, RACE_REQUESTS_PER_SESSION);
 
         List<String> preCreatedCookies = new ArrayList<>(sessionCount);
         for (int i = 0; i < sessionCount; i++) {
@@ -174,29 +162,21 @@ public class SignonStressTester {
         }
 
         PhaseStats raceStats = new PhaseStats();
-        int requestsPerSession = 4;
         CountDownLatch startGate = new CountDownLatch(1);
-        CountDownLatch doneLatch = new CountDownLatch(preCreatedCookies.size() * requestsPerSession);
+        CountDownLatch doneLatch = new CountDownLatch(preCreatedCookies.size() * RACE_REQUESTS_PER_SESSION);
         long startTime = System.currentTimeMillis();
 
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             for (String cookie : preCreatedCookies) {
-                for (int r = 0; r < requestsPerSession; r++) {
+                for (int r = 0; r < RACE_REQUESTS_PER_SESSION; r++) {
                     final boolean isSignon = (r % 2 == 0);
                     executor.submit(() -> {
                         try {
                             startGate.await();
-                            long t0 = System.currentTimeMillis();
-                            try {
-                                if (isSignon) {
-                                    HttpResponse<Void> res = sendSignon(client, baseUrl, signonBody, cookie);
-                                    recordResult(raceStats, isSignonSuccess(res), t0);
-                                } else {
-                                    HttpResponse<Void> res = sendGet(client, baseUrl, baseUrl + "/", cookie);
-                                    recordResult(raceStats, res.statusCode() >= 200 && res.statusCode() < 400, t0);
-                                }
-                            } catch (Exception e) {
-                                recordResult(raceStats, false, t0);
+                            if (isSignon) {
+                                executeSignon(client, baseUrl, signonBody, cookie, raceStats);
+                            } else {
+                                executeGet(client, baseUrl, baseUrl + "/", cookie, raceStats);
                             }
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
@@ -231,6 +211,7 @@ public class SignonStressTester {
             int batchOk = 0;
             int batchFail = 0;
             long maxProbeLatency = 0;
+            Map<String, LongAdder> probeFailures = new ConcurrentHashMap<>();
 
             for (int b = 0; b < 5; b++) {
                 long r0 = System.currentTimeMillis();
@@ -244,26 +225,65 @@ public class SignonStressTester {
                     HttpResponse<Void> res = sendGet(client, baseUrl, url, cookie);
                     long lat = System.currentTimeMillis() - r0;
                     maxProbeLatency = Math.max(maxProbeLatency, lat);
-                    if (res.statusCode() >= 200 && res.statusCode() < 400) {
+                    if (isHttpSuccess(res)) {
                         batchOk++;
                     } else {
                         batchFail++;
+                        incrementReason(probeFailures, "HTTP " + res.statusCode());
                     }
                 } catch (Exception e) {
                     long lat = System.currentTimeMillis() - r0;
                     maxProbeLatency = Math.max(maxProbeLatency, lat);
                     batchFail++;
+                    incrementReason(probeFailures, e.getClass().getSimpleName());
                 }
             }
 
-            System.out.printf("  [+%02ds] Probe OK: %d/5 | Fail: %d | Max Latency: %4dms %s%n",
+            String failureDetail = probeFailures.isEmpty() ? "" : " | Failures: " + formatFailures(probeFailures);
+            System.out.printf("  [+%02ds] Probe OK: %d/5 | Fail: %d | Max Latency: %4dms %s%s%n",
                     probeSeq, batchOk, batchFail, maxProbeLatency,
-                    maxProbeLatency > 2000 ? "<-- WARNING: High Latency / Potential Lock!" : "");
+                    maxProbeLatency > 2000 ? "<-- WARNING: High Latency / Potential Lock!" : "",
+                    failureDetail);
 
             long sleepMs = 1000L - (System.currentTimeMillis() - pStart);
             if (sleepMs > 0) {
                 TimeUnit.MILLISECONDS.sleep(sleepMs);
             }
+        }
+    }
+
+    private static void executeGet(
+            HttpClient client, String baseUrl, String url, String cookie, PhaseStats stats) {
+        long t0 = System.currentTimeMillis();
+        try {
+            HttpResponse<Void> res = sendGet(client, baseUrl, url, cookie);
+            if (isHttpSuccess(res)) {
+                recordSuccess(stats, t0);
+            } else {
+                recordFailure(stats, "HTTP " + res.statusCode(), t0);
+            }
+        } catch (Exception e) {
+            recordFailure(stats, e.getClass().getSimpleName(), t0);
+        }
+    }
+
+    private static HttpResponse<Void> executeSignon(
+            HttpClient client, String baseUrl, String signonBody, String cookie, PhaseStats stats) {
+        long t0 = System.currentTimeMillis();
+        try {
+            HttpResponse<Void> res = sendSignon(client, baseUrl, signonBody, cookie);
+            if (isSignonSuccess(res)) {
+                recordSuccess(stats, t0);
+            } else {
+                String reason = isHttpSuccess(res)
+                        ? "Signon retry=true"
+                        : "HTTP " + res.statusCode();
+                recordFailure(stats, reason, t0);
+            }
+            return res;
+        } catch (Exception e) {
+            recordFailure(stats, e.getClass().getSimpleName(), t0);
+            return null;
         }
     }
 
@@ -308,24 +328,45 @@ public class SignonStressTester {
         return client.send(builder.build(), HttpResponse.BodyHandlers.discarding());
     }
 
-    private static boolean isSignonSuccess(HttpResponse<?> response) {
+    private static boolean isHttpSuccess(HttpResponse<?> response) {
         int status = response.statusCode();
-        if (status < 200 || status >= 400) {
+        return status >= 200 && status < 400;
+    }
+
+    private static boolean isSignonSuccess(HttpResponse<?> response) {
+        if (!isHttpSuccess(response)) {
             return false;
         }
         String location = response.headers().firstValue("Location").orElse("");
         return !location.contains("retry=true");
     }
 
-    private static void recordResult(PhaseStats stats, boolean ok, long startMs) {
+    private static void recordSuccess(PhaseStats stats, long startMs) {
+        recordLatency(stats, startMs);
+        stats.ok.incrementAndGet();
+    }
+
+    private static void recordFailure(PhaseStats stats, String reason, long startMs) {
+        recordLatency(stats, startMs);
+        stats.fail.incrementAndGet();
+        incrementReason(stats.failureBreakdown, reason);
+    }
+
+    private static void recordLatency(PhaseStats stats, long startMs) {
         long latency = System.currentTimeMillis() - startMs;
         stats.totalLatencyMs.add(latency);
         stats.maxLatencyMs.accumulateAndGet(latency, Math::max);
-        if (ok) {
-            stats.ok.incrementAndGet();
-        } else {
-            stats.fail.incrementAndGet();
-        }
+    }
+
+    private static void incrementReason(Map<String, LongAdder> breakdown, String reason) {
+        breakdown.computeIfAbsent(reason, k -> new LongAdder()).increment();
+    }
+
+    private static String formatFailures(Map<String, LongAdder> breakdown) {
+        return breakdown.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .map(e -> e.getKey() + "=" + e.getValue().sum())
+                .collect(Collectors.joining(", "));
     }
 
     private static void printStats(String label, PhaseStats stats) {
@@ -333,8 +374,11 @@ public class SignonStressTester {
         int fail = stats.fail.get();
         int total = ok + fail;
         long avg = (total > 0 ? stats.totalLatencyMs.sum() / total : 0);
-        System.out.printf("  %-26s | OK: %4d | Fail: %3d | Avg: %4dms | Max: %4dms%n",
-                label, ok, fail, avg, stats.maxLatencyMs.get());
+        String failureDetail = stats.failureBreakdown.isEmpty()
+                ? ""
+                : " | Failures: " + formatFailures(stats.failureBreakdown);
+        System.out.printf("  %-26s | OK: %4d | Fail: %3d | Avg: %4dms | Max: %4dms%s%n",
+                label, ok, fail, avg, stats.maxLatencyMs.get(), failureDetail);
     }
 
     private static String extractSessionCookie(HttpResponse<?> response) {
@@ -358,6 +402,7 @@ public class SignonStressTester {
         final AtomicInteger fail = new AtomicInteger();
         final LongAdder totalLatencyMs = new LongAdder();
         final AtomicLong maxLatencyMs = new AtomicLong();
+        final Map<String, LongAdder> failureBreakdown = new ConcurrentHashMap<>();
     }
 
 }
