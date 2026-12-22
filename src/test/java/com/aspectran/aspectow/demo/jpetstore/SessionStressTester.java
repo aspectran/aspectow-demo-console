@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.aspectran.aspectow.demo.console;
+package com.aspectran.aspectow.demo.jpetstore;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.LongAdder;
  */
 public class SessionStressTester {
 
-    private static final String DEFAULT_TARGET_URL = "http://localhost:8080/";
+    private static final String DEFAULT_TARGET_URL = "http://localhost:8080/jpetstore/cart/viewCart";
     private static final int DEFAULT_TOTAL_SESSIONS = 1500;
     private static final int DEFAULT_CONCURRENCY = 40;
     private static final double DEFAULT_PROMOTE_RATIO = 0.3;
@@ -85,6 +85,7 @@ public class SessionStressTester {
                         HttpRequest req = HttpRequest.newBuilder(URI.create(targetUrl))
                                 .timeout(Duration.ofSeconds(15))
                                 .header("User-Agent", "AspectowStressTester/1.0")
+                                .header("Referer", targetUrl)
                                 .header("X-Forwarded-For", clientIp)
                                 .GET()
                                 .build();
@@ -93,25 +94,30 @@ public class SessionStressTester {
                         totalLatencyMs.add(System.currentTimeMillis() - t0);
 
                         if (res.statusCode() >= 200 && res.statusCode() < 400) {
-                            int current = createdCount.incrementAndGet();
                             String cookie = extractSessionCookie(res);
-                            if (cookie != null && (idx % 100) < (promoteRatio * 100)) {
-                                // Send a 2nd request with the session cookie to promote tempResident -> normal session
-                                HttpRequest req2 = HttpRequest.newBuilder(URI.create(targetUrl))
-                                        .timeout(Duration.ofSeconds(15))
-                                        .header("User-Agent", "AspectowStressTester/1.0")
-                                        .header("Cookie", cookie)
-                                        .header("X-Forwarded-For", clientIp)
-                                        .GET()
-                                        .build();
-                                HttpResponse<Void> res2 = client.send(req2, HttpResponse.BodyHandlers.discarding());
-                                if (res2.statusCode() >= 200 && res2.statusCode() < 400) {
-                                    promotedCount.incrementAndGet();
-                                    promotedCookies.add(cookie);
+                            if (cookie != null) {
+                                int current = createdCount.incrementAndGet();
+                                if ((idx % 100) < (promoteRatio * 100)) {
+                                    // Send a 2nd request with the session cookie to promote tempResident -> normal session
+                                    HttpRequest req2 = HttpRequest.newBuilder(URI.create(targetUrl))
+                                            .timeout(Duration.ofSeconds(15))
+                                            .header("User-Agent", "AspectowStressTester/1.0")
+                                            .header("Referer", targetUrl)
+                                            .header("Cookie", cookie)
+                                            .header("X-Forwarded-For", clientIp)
+                                            .GET()
+                                            .build();
+                                    HttpResponse<Void> res2 = client.send(req2, HttpResponse.BodyHandlers.discarding());
+                                    if (res2.statusCode() >= 200 && res2.statusCode() < 400) {
+                                        promotedCount.incrementAndGet();
+                                        promotedCookies.add(cookie);
+                                    }
                                 }
-                            }
-                            if (current % 250 == 0) {
-                                System.out.printf("  ... %d / %d sessions created%n", current, totalSessions);
+                                if (current % 250 == 0) {
+                                    System.out.printf("  ... %d / %d sessions created%n", current, totalSessions);
+                                }
+                            } else {
+                                failCount.incrementAndGet();
                             }
                         } else {
                             failCount.incrementAndGet();
@@ -149,6 +155,7 @@ public class SessionStressTester {
                     HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(targetUrl))
                             .timeout(Duration.ofSeconds(10))
                             .header("User-Agent", "AspectowStressTester/1.0")
+                            .header("Referer", targetUrl)
                             .GET();
                     if (b % 2 == 0 && !promotedCookies.isEmpty()) {
                         builder.header("Cookie", promotedCookies.get((probeSeq + b) % promotedCookies.size()));
