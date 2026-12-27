@@ -16,11 +16,10 @@
 package com.aspectran.aspectow.demo.console.appmon;
 
 import com.aspectran.aspectow.appmon.engine.persist.db.tx.AppMonSqlSession;
-import com.aspectran.aspectow.appmon.engine.persist.db.tx.AppMonTxAspect;
 
 /**
- * A {@link HybridAppMonSqlSession} for handling simple, auto-committing database sessions.
- * This agent is advised by {@link AppMonTxAspect} to manage transactions.
+ * A {@link HybridAppMonSqlSession} for handling simple database sessions
+ * in hybrid AppMon persistence mode.
  *
  * <p>Created: 2025. 2. 15.</p>
  */
