@@ -47,14 +47,14 @@ app: {
         exportInterval: 1000
     }
     log: {
-        id: app
-        file: console.log
+        id: access
+        file: console-access.log
         sampleInterval: 300
         lastLines: 100
     }
     log: {
-        id: access
-        file: console-access.log
+        id: app
+        file: console.log
         sampleInterval: 300
         lastLines: 100
     }
@@ -101,17 +101,17 @@ app: {
         heading: true
     }
     log: {
-        id: app
-        title: Root App
-        file: /logs/root.log
-        lastLines: 300
-        sampleInterval: 300
-    }
-    log: {
         id: access
         title: Root Access
         file: /logs/root-access.log
         lastLines: 100
+        sampleInterval: 300
+    }
+    log: {
+        id: app
+        title: Root App
+        file: /logs/root.log
+        lastLines: 300
         sampleInterval: 300
     }
 }
