@@ -9,6 +9,9 @@
     <include resource="com/aspectran/logging/logback/logback-console.xml"/>
 
     <logger name="com.aspectran.daemon.command.polling.DefaultFileCommander" level="trace"/>
-    <logger name="app" level="debug"/>
+    <logger name="com.aspectran.aspectow.appmon.engine.persist.db.mapper" level="error"/>
+    <logger name="com.aspectran.aspectow.console.common.db.mapper" level="error"/>
+
+    <logger name="com.aspectran.aspectow.demo" level="debug"/>
 
 </configuration>
